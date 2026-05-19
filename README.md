@@ -71,5 +71,5 @@ git push origin main
 | Real Name | GitHub Username | Division Focus |
 | --- | --- | --- |
 | Sooraj S Kamath | @Sooraj2237 | Tech Lead |
-| [Your Name Here] | @your-username | Interface / Engine |
+| Shaurya Singh | @ShauryaSingh001 | Tech Follower |
 | [Your Name Here] | @your-username | Interface / Engine |
