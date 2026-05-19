@@ -72,4 +72,4 @@ git push origin main
 | --- | --- | --- |
 | Sooraj S Kamath | @Sooraj2237 | Tech Lead |
 | Shaurya Singh | @ShauryaSingh001 | Tech Follower |
-| [Your Name Here] | @your-username | Interface / Engine |
+| Kushan Tanwar | @OoSenora | Tech Manager |
