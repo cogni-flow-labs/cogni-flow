@@ -1,7 +1,6 @@
 cmake_minimum_required(VERSION 3.10)
 project(cogni-flow)
 
-# FIX: Tell CMake to accept vcpkg's _ROOT routing shortcuts
 if(POLICY CMP0074)
   cmake_policy(SET CMP0074 NEW)
 endif()
@@ -9,7 +8,7 @@ endif()
 # Force MinGW to use modern Windows 10 Networking APIs for the web server
 add_compile_definitions(_WIN32_WINNT=0x0A00)
 
-# Find our external vcpkg libraries
+# External Libraries
 find_package(OpenCV REQUIRED)
 find_package(httplib CONFIG REQUIRED)
 
