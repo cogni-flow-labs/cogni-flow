@@ -73,3 +73,182 @@ git push origin main
 | Sooraj S Kamath | @Sooraj2237 | Tech Lead |
 | Shaurya Singh | @ShauryaSingh001 | Tech Follower |
 | Kushan Tanwar | @OoSenora | Tech Manager |
+
+## Phase 2: Final Backend Setup and VSCode Extensions
+
+Here is the complete, perfectly ordered, and fully combined setup guide. I have integrated the syncing instructions into the flow and renumbered the phases so your teammates can follow it top-to-bottom without missing a step.
+
+You can copy and paste this entire block directly into your `README.md` file:
+
+---
+
+# 🧠 Cogni-Flow: Neural Feed Architecture Setup Guide
+
+Welcome to the Cogni-Flow repository. This project uses a highly optimized, multi-threaded C++ backend to capture and compress real-time webcam video, broadcasting it via an MJPEG HTTP stream to a React frontend.
+
+Because we are bridging low-level C++ hardware drivers with modern web frameworks on Windows, **you must follow these instructions exactly in order.**
+
+---
+
+### 🛑 Phase 2.0: System Prerequisites
+
+Before you clone the code, ensure your laptop has the core development tools installed. If you miss one of these, the compiler will fail.
+
+1. **Node.js:** (LTS version) for the React frontend.
+2. **Git:** For version control.
+3. **MinGW-w64 (GCC Compiler):** Install MinGW to `C:\mingw64`. Ensure `C:\mingw64\bin` is added to your system Environment Variables (PATH).
+
+---
+
+### 📥 Phase 2.1: Getting the Code (Forks & Syncing)
+
+Because you are working on a forked version of this repository, you must ensure your fork is perfectly synced with the main Cogni-Flow architecture **before** you start coding or building.
+
+#### If this is your FIRST time downloading the code:
+
+1. Go to your forked repository on GitHub.
+2. Click the **"Sync fork"** button near the top right of the code section. If it says "This branch is out of date", click **Update branch**.
+3. Open Windows PowerShell and run:
+```powershell
+# Clone YOUR fork to your laptop
+git clone <YOUR_FORK_GITHUB_URL>
+cd cogni-flow
+
+```
+
+
+
+#### If you ALREADY have the code on your laptop (Your Daily Routine):
+
+Every single time you sit down to work, you must pull the latest changes so you don't accidentally write code over an outdated architecture.
+
+1. Go to your fork on GitHub and click **"Sync fork"** -> **Update branch**.
+2. Open PowerShell, navigate to your `cogni-flow` folder, and pull those changes down to your laptop:
+```powershell
+git status
+git pull origin main
+
+```
+
+**NOTE :** The following warning is to be done from next time when we enter proper developing phase and we are making changes to the code.
+
+**⚠️ CRITICAL WARNING:** If a `git pull` updates any C++ files (`engine/main.cpp` or `engine/CMakeLists.txt`), you must re-run the build command!
+Drop into your build folder and rebuild it:
+
+```powershell
+cd build
+cmake --build .
+
+```
+
+---
+
+### 🛠️ Phase 2.2: VS Code Setup
+
+Open VS Code and install these specific extensions to ensure your syntax highlighting and C++ IntelliSense work correctly:
+
+* **C/C++** (by Microsoft)
+* **CMake Tools** (by Microsoft)
+* **ESLint** (by Microsoft)
+* **Tailwind CSS IntelliSense** (by Tailwind Labs)
+
+---
+
+### 📦 Phase 2.3: The C++ Package Manager (vcpkg)
+
+We use `vcpkg` to handle the massive C++ OpenCV libraries. For our hardcoded routing to work, **you must install this exactly in your C: drive root.**
+
+Open **Windows PowerShell as Administrator** and run these commands one by one (_Ensure to have a stable internet connection_):
+
+```powershell
+# 1. Clone vcpkg directly into the C: drive
+git clone https://github.com/microsoft/vcpkg.git C:\vcpkg
+
+# 2. Navigate into the folder
+cd C:\vcpkg
+
+# 3. Bootstrap the executable
+.\bootstrap-vcpkg.bat
+
+# 4. Install OpenCV and the Web Server library specifically for MinGW
+# NOTE: This step downloads and compiles heavy C++ files. It may take upto an hour based on your internet connection. Let it run!
+.\vcpkg install opencv4:x64-mingw-dynamic httplib:x64-mingw-dynamic
+
+```
+
+---
+
+### 🏗️ Phase 2.4: Building the C++ Backend
+
+Now that the compiler and libraries are ready, let's compile the server.
+
+Open a fresh **Windows PowerShell** terminal:
+
+```powershell
+# 1. Ensure you are in the project folder
+cd cogni-flow
+
+# 2. Create the build directory and move into it
+mkdir build
+cd build
+
+# 3. Generate the blueprints (Linking vcpkg and our engine folder)
+cmake ../engine -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-mingw-dynamic -G "MinGW Makefiles"
+
+# 4. Compile the Native Executable
+cmake --build .
+
+```
+
+---
+
+### 🔌 Phase 5: The Hardware Plugin Fix
+
+*(If you skip this step, the executable will either crash instantly or stream a black screen!)*
+
+OpenCV requires its hardware connection plugins to sit in the exact same folder as the `.exe` to successfully talk to your webcam. Run these copy commands inside your `build` folder:
+
+```powershell
+# Copy the required dynamic library files into your active build folder
+Copy-Item "C:\vcpkg\installed\x64-mingw-dynamic\bin\*.dll" . -Force
+Copy-Item "C:\vcpkg\installed\x64-mingw-dynamic\debug\bin\*.dll" . -Force
+
+```
+
+---
+
+### 🚀 Phase 2.66: Launching the Full Stack
+
+#### Terminal 1: The C++ Backend
+
+Inside your `cogni-flow/build` folder, launch the engine:
+
+```powershell
+.\cogni_flow_engine.exe
+
+```
+
+*Wait until the terminal says: `--> Camera initialized. Broadcasting live matrix stream...` and your physical webcam light turns on.*
+
+#### Terminal 2: The React Frontend (If not done in Phase 1)
+
+Open a new PowerShell tab, navigate to the root `cogni-flow` folder, and launch the UI:
+
+```powershell
+# Install frontend dependencies (only needed the first time)
+npm install
+
+# Boot up the Vite development server
+npm run dev
+
+```
+
+Open the `localhost` URL provided by Vite in your browser. You should see the Cogni-Flow dashboard with your live webcam feed natively streaming in the center!
+
+---
+
+### 🚑 Troubleshooting
+
+* **Webcam light is on, but the stream is black:** The camera driver is locked. Kill the background process by running `taskkill /F /IM cogni_flow_engine.exe /T` in PowerShell, then restart the `.exe`.
+* **CMake says "CMakeLists.txt not found":** Ensure you ran the `cmake` command from *inside* the `build` folder, pointing to `../engine`.
+* **Program crashes with a system error popup:** You forgot to run the DLL copy commands in Phase 5. Run them and try again.
