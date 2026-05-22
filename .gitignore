@@ -22,3 +22,21 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# =========================
+# C++ / CMake Backend Files
+# =========================
+
+# Ignore the CMake build directory completely
+build/
+
+# Ignore compiled Windows executables and libraries
+*.exe
+*.dll
+*.lib
+*.exp
+*.obj
+*.pdb
+
+# Ignore local test captures from the camera
+camera_test_capture.jpg
