@@ -153,7 +153,7 @@ private:
 
 int main() {
     // Instantiate the server object
-    MjpegServer stream_server(8080, 640, 480);
+    MjpegServer stream_server(5431, 640, 480);
     
     // Attempt camera connection
     if (!stream_server.initialize_camera(0)) {
