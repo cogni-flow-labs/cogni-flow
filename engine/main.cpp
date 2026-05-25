@@ -48,7 +48,7 @@ public:
 
     bool initialize_camera(int camera_id = 0) {
         // CAP_DSHOW ensures fast initialization on Windows
-        camera.open(0, cv::CAP_DSHOW);
+        camera.open(camera_id, cv::CAP_DSHOW);
         
         if (!camera.isOpened()) {
             std::cerr << "[Error] Failed to initialize camera sensor." << std::endl;
@@ -156,7 +156,7 @@ int main() {
     MjpegServer stream_server(5431, 640, 480);
     
     // Attempt camera connection
-    if (!stream_server.initialize_camera(1)) {
+    if (!stream_server.initialize_camera(0)) {
         return EXIT_FAILURE;
     }
 
