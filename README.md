@@ -252,3 +252,56 @@ Open the `localhost` URL provided by Vite in your browser. You should see the Co
 * **Webcam light is on, but the stream is black:** The camera driver is locked. Kill the background process by running `taskkill /F /IM cogni_flow_engine.exe /T` in PowerShell, then restart the `.exe`.
 * **CMake says "CMakeLists.txt not found":** Ensure you ran the `cmake` command from *inside* the `build` folder, pointing to `../engine`.
 * **Program crashes with a system error popup:** You forgot to run the DLL copy commands in Phase 5. Run them and try again.
+
+## Phase 3 : Frontend (UI) and Backend Engine (AI face detection)
+
+A Frontend UI setup based solely on react and for updating the system to match current node / react pakage requirements, running the following line of code is recommended
+
+```powershell
+npm install
+```
+
+Now since the video feed is clearly captured and recived in the designated UI field, the engine is improved now to detect faces.
+
+Required libraries to install for mingw setup run the following line of code (in terminal as admin):
+```powershell
+cd <PATH_TO_VCPKG>
+# in my case it is "C:\vcpkg" so i'll be using that from now on. 
+
+.\vcpkg install opencv[contrib]:x64-mingw-dynamic cpp-httplib:x64-mingw-dynamic
+```
+
+This can take upto half an hour based on your internet connections. 
+
+Once this is done go ahead to sync your repo with the org repo and come to vscode.
+Open in vscode the folder where you locally saved the project and open the intergrated terminal.
+
+### Re-build cmake setup from scratch:
+
+```powershell
+# In my case the project path is "D:\Project\cogni-flow" so i'll be using that. You can replace with yours.
+# go to the build folder
+cd "D:\Project\cogni-flow\build"
+
+# 1. Clear the old cached blueprints
+Remove-Item -Recurse -Force CMakeCache.txt
+Remove-Item -Recurse -Force CMakeFiles
+
+# come back to the main project folder
+cd ..
+
+# 2. Regenerate Makefiles (This will now AUTO-COPY your models!)
+cmake ./engine -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-mingw-dynamic -G "MinGW Makefiles"
+
+# 3. Build the Executable
+cmake --build .
+
+# 4. Restore the Hardware DLLs from vcpkg
+Copy-Item "C:\vcpkg\installed\x64-mingw-dynamic\bin\*.dll" . -Force
+Copy-Item "C:\vcpkg\installed\x64-mingw-dynamic\debug\bin\*.dll" . -Force
+
+# 5. Run it
+.\cogni_flow_engine.exe
+```
+
+If there is know issue then you will be redirected to "http://localhost:5431/stream" via a clickable link (when you press down the `ctrl` key) in your terminal which shows your video stream with a box around your face.
