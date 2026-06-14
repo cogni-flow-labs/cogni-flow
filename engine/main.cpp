@@ -20,6 +20,8 @@ extern "C" void WSAAPI GetAddrInfoExCancel(LPHANDLE lpHandle);
 #include <thread>
 #include <atomic>
 #include <string>
+#include <deque>
+#include <numeric>
 
 class MjpegServer {
 private:
@@ -31,6 +33,10 @@ private:
     std::vector<uchar> encoded_frame;
     std::mutex frame_mutex;
     
+    // Shared state for the API
+    std::string current_focus_state = "INITIALIZING";
+    std::mutex state_mutex;
+
     // Atomic flag for thread-safe state management
     std::atomic<bool> is_running;
     
@@ -38,6 +44,25 @@ private:
     const int port;
     const int frame_width;
     const int frame_height;
+
+    // Focus Tracking Variables
+    std::deque<double> gaze_buffer;
+    const size_t MAX_BUFFER_SIZE = 50;     // ~5 seconds of data (at 10 processed FPS)
+    int frames_eyes_closed = 0;            // Tracks consecutive frames of low EAR
+    const double YAW_LIMIT = 55.0; 
+    const int DROWSINESS_LIMIT = 15;       // ~1.5 seconds of continuous closed eyes
+    
+    // Dynamic Thresholds for Auto-Calibration
+    double dynamic_ear_threshold = 0.24;     
+    double dynamic_variance_threshold = 0.015; 
+    double resting_yaw = 0.0;
+
+    // Auto-Calibration Variables
+    bool is_calibrated = false;
+    int calibration_frame_count = 0;
+    const int CALIBRATION_MAX_FRAMES = 30; // ~3 seconds of data collection
+    double calibration_ear_sum = 0.0;
+    double calibration_yaw_sum = 0.0;
 
     // AI Components
     cv::CascadeClassifier face_detector;
@@ -122,7 +147,6 @@ public:
 
 private:
     void setup_routes() {
-        // [this] capture clause allows the lambda to access class members
         server.Get("/stream", [this](const httplib::Request& req, httplib::Response& res) {
             res.set_content_provider("multipart/x-mixed-replace; boundary=frame",
                 [this](size_t offset, httplib::DataSink& sink) {
@@ -155,6 +179,20 @@ private:
                     return true; 
                 }
             );
+        });
+
+        server.Get("/api/focus-state", [this](const httplib::Request& req, httplib::Response& res) {
+            std::string safe_state;
+            
+            // Safely read the current state
+            {
+                std::lock_guard<std::mutex> lock(state_mutex);
+                safe_state = current_focus_state;
+            }
+
+            std::string json = R"({"status": ")" + safe_state + R"("})";
+            res.set_content(json, "application/json");
+            res.set_header("Access-Control-Allow-Origin", "*"); 
         });
     }
 
@@ -252,16 +290,101 @@ private:
                                     // Extract Yaw (Y-axis rotation) for distraction thresholding
                                     double yaw = euler_angles.at<double>(1, 0);
 
+                                    // Map out the eye landmarks based on the 68-point model
+                                    std::vector<cv::Point2f> left_eye_points;
+                                    for (int i = 36; i <= 41; i++) left_eye_points.push_back(landmarks[0][i]);
+
+                                    std::vector<cv::Point2f> right_eye_points;
+                                    for (int i = 42; i <= 47; i++) right_eye_points.push_back(landmarks[0][i]);
+
+                                    // Calculate Eye Aspect Ratio (EAR)
+                                    double left_ear = get_ear(left_eye_points);
+                                    double right_ear = get_ear(right_eye_points);
+                                    double average_ear = (left_ear + right_ear) / 2.0;
+
+                                    // Calculate Gaze Ratios using the unscaled raw frame
+                                    double left_gaze_ratio = get_gaze_ratio(left_eye_points, safe_frame);
+                                    double right_gaze_ratio = get_gaze_ratio(right_eye_points, safe_frame);
+                                    double average_gaze = (left_gaze_ratio + right_gaze_ratio) / 2.0;
+
+                                    // Manage Rolling Gaze Buffer
+                                    gaze_buffer.push_back(average_gaze);
+                                    if (gaze_buffer.size() > MAX_BUFFER_SIZE) {
+                                        gaze_buffer.pop_front();
+                                    }
+                                    double gaze_variance = calculate_variance(gaze_buffer);
+
+                                    // Blink / Drowsiness Tracking (Using dynamic threshold)
+                                    if (average_ear < dynamic_ear_threshold) {
+                                        frames_eyes_closed++;
+                                    } else {
+                                        frames_eyes_closed = 0;
+                                    }
+
                                     // Update state cache
                                     cached_face = largest_face;
-                                    cached_nose = image_points[0];
-                                    if (abs(yaw) > 50.0) {
-                                        cached_label = "DISTRACTED";
-                                        cached_color = cv::Scalar(0, 0, 255);
-                                    } else {
-                                        cached_label = "FOCUSED";
-                                        cached_color = cv::Scalar(0, 255, 0);
+                                    cached_nose = landmarks[0][30]; 
+                                    
+                                    // ==========================================
+                                    // THE AI FOCUS EVALUATION ENGINE
+                                    // ==========================================
+                                    
+                                    if (!is_calibrated) {
+                                        // PHASE 1: DATA COLLECTION
+                                        calibration_ear_sum += average_ear;
+                                        calibration_yaw_sum += yaw;
+                                        calibration_frame_count++;
+
+                                        cached_label = "CALIBRATING... PLEASE LOOK STRAIGHT";
+                                        cached_color = cv::Scalar(0, 255, 255); // Yellow
+
+                                        if (calibration_frame_count >= CALIBRATION_MAX_FRAMES) {
+                                            // Calculate the user's specific baselines
+                                            double user_baseline_ear = calibration_ear_sum / CALIBRATION_MAX_FRAMES;
+                                            resting_yaw = calibration_yaw_sum / CALIBRATION_MAX_FRAMES;
+
+                                            // Set the dynamic threshold to 85% of their normal open eye
+                                            dynamic_ear_threshold = user_baseline_ear * 0.85;
+
+                                            is_calibrated = true;
+                                            std::cout << "\n[Calibration Complete]" << std::endl;
+                                            std::cout << "Custom EAR Threshold: " << dynamic_ear_threshold << std::endl;
+                                            std::cout << "Resting Yaw: " << resting_yaw << "\n" << std::endl;
+                                        }
+                                    } 
+                                    else {
+                                        // PHASE 2: ACTIVE TRACKING
+                                        bool is_far_away = largest_face.width < 120; 
+
+                                        // We subtract the resting_yaw so off-center posture isn't penalized
+                                        if (abs(yaw - resting_yaw) > YAW_LIMIT) {
+                                            cached_label = "DISTRACTED: LOOKING AWAY";
+                                            cached_color = cv::Scalar(0, 0, 255);
+                                        } 
+                                        else if (frames_eyes_closed > DROWSINESS_LIMIT) {
+                                            cached_label = "DISTRACTED: DROWSY";
+                                            cached_color = cv::Scalar(0, 165, 255); 
+                                        } 
+                                        else if (!is_far_away && (average_gaze < 0.5 || average_gaze > 2.0)) {
+                                            cached_label = "DISTRACTED: READING OFF-SCREEN";
+                                            cached_color = cv::Scalar(0, 0, 255);
+                                        } 
+                                        else if (!is_far_away && gaze_buffer.size() == MAX_BUFFER_SIZE && gaze_variance < dynamic_variance_threshold) {
+                                            cached_label = "DISTRACTED: ZONING OUT";
+                                            cached_color = cv::Scalar(255, 0, 255); 
+                                        } 
+                                        else {
+                                            cached_label = "FOCUSED";
+                                            cached_color = cv::Scalar(0, 255, 0);
+                                        }
                                     }
+                                    
+                                    // Safely update the shared state for the frontend API
+                                    {
+                                        std::lock_guard<std::mutex> lock(state_mutex);
+                                        current_focus_state = cached_label;
+                                    }
+
                                     cache_valid = true;
                                 }
                             }
@@ -295,6 +418,71 @@ private:
         
         // Release hardware resources
         camera.release();
+    }
+
+    double get_gaze_ratio(const std::vector<cv::Point2f>& eye_points, const cv::Mat& frame) {
+        // 1. Get the bounding box for the eye points
+        cv::Rect eye_rect = cv::boundingRect(eye_points);
+        
+        // Add a small padding to ensure the whole eye is captured
+        eye_rect.x = std::max(0, eye_rect.x - 2);
+        eye_rect.y = std::max(0, eye_rect.y - 2);
+        eye_rect.width = std::min(frame.cols - eye_rect.x, eye_rect.width + 4);
+        eye_rect.height = std::min(frame.rows - eye_rect.y, eye_rect.height + 4);
+
+        // 2. Extract the eye Region of Interest (ROI)
+        cv::Mat eye_roi = frame(eye_rect);
+        if (eye_roi.empty()) return 1.0;
+
+        // 3. Convert to grayscale and apply a binary threshold
+        cv::Mat gray_eye, thresh;
+        cv::cvtColor(eye_roi, gray_eye, cv::COLOR_BGR2GRAY);
+        
+        // Use Otsu's binarization to dynamically find the optimal threshold for the pupil
+        cv::threshold(gray_eye, thresh, 0, 255, cv::THRESH_BINARY_INV | cv::THRESH_OTSU);
+
+        // 4. Split the eye into left and right halves
+        int half_width = thresh.cols / 2;
+        cv::Mat left_side = thresh(cv::Rect(0, 0, half_width, thresh.rows));
+        cv::Mat right_side = thresh(cv::Rect(half_width, 0, thresh.cols - half_width, thresh.rows));
+
+        // 5. Count the pixels representing the pupil
+        int left_white = cv::countNonZero(left_side);
+        int right_white = cv::countNonZero(right_side);
+
+        if (left_white == 0) return 1.0; // Prevent division by zero
+        return static_cast<double>(right_white) / left_white;
+    }
+
+    double get_ear(const std::vector<cv::Point2f>& eye) {
+        // Euclidean distances between vertical eyelid points
+        double v1 = cv::norm(eye[1] - eye[5]);
+        double v2 = cv::norm(eye[2] - eye[4]);
+        
+        // Euclidean distance between horizontal corners
+        double h = cv::norm(eye[0] - eye[3]);
+        
+        if (h == 0.0) return 0.0; // Prevent division by zero
+        
+        // EAR Formula
+        return (v1 + v2) / (2.0 * h);
+    }
+
+    double calculate_variance(const std::deque<double>& buffer) {
+        if (buffer.size() < 2) return 1.0; // Not enough data yet
+        
+        // 1. Calculate Mean
+        double sum = std::accumulate(buffer.begin(), buffer.end(), 0.0);
+        double mean = sum / buffer.size();
+        
+        // 2. Calculate Squared Differences
+        double sq_sum = 0.0;
+        for (double val : buffer) {
+            sq_sum += (val - mean) * (val - mean);
+        }
+        
+        // 3. Return Variance
+        return sq_sum / buffer.size();
     }
 };
 
