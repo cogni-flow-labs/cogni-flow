@@ -49,16 +49,16 @@ const Workspace = () => {
 
             if (currentStatus === "FOCUSED") {
               newScore = Math.min(100, prev + 2); // Regain 2 points
-            } 
+            }
             else if (currentStatus === "DISTRACTED: LOOKING AWAY") {
               newScore = Math.max(0, prev - 4); // Lose 4 points
-            } 
+            }
             else if (currentStatus === "DISTRACTED: ZONING OUT") {
               newScore = Math.max(0, prev - 3); // Lose 3 points
-            } 
+            }
             else if (currentStatus === "DISTRACTED: DROWSY") {
               newScore = Math.max(0, prev - 6); // Heavy penalty! Lose 6 points
-            } 
+            }
             else if (currentStatus === "DISTRACTED: READING OFF-SCREEN") {
               newScore = Math.max(0, prev - 2); // Minor penalty
             }
