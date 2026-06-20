@@ -1,41 +1,103 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 
 const Workspace = () => {
   // --- TIMER STATE & LOGIC ---
   const [seconds, setSeconds] = useState(0);
   const [isActive, setIsActive] = useState(false);
 
-  // --- MOCK ANALYTICS STATE ---
+  // --- REAL ANALYTICS STATE ---
   const [concentration, setConcentration] = useState(85);
   const [fatigue, setFatigue] = useState(12);
-  const [minutesSinceBreak, setMinutesSinceBreak] = useState(42);
+  const [minutesSinceBreak, setMinutesSinceBreak] = useState(0);
+  const [aiStatus, setAiStatus] = useState("WAITING FOR DATA..."); // Shows raw text from C++
 
-  // Timer Hook
+  // Cooldown timer so we don't spam the user with 100 notifications a minute
+  const lastNotificationTime = useRef(0);
+
+  // Timer & Break Hook
   useEffect(() => {
     let interval = null;
     if (isActive) {
       interval = setInterval(() => {
-        setSeconds((seconds) => seconds + 1);
+        setSeconds((s) => s + 1);
+        setMinutesSinceBreak(Math.floor(seconds / 60));
       }, 1000);
-    } else if (!isActive && seconds !== 0) {
+    } else {
       clearInterval(interval);
     }
     return () => clearInterval(interval);
   }, [isActive, seconds]);
 
-  // Mock Live Data Jitter Hook (Only runs when timer is active)
+  // --- THE LIVE C++ DATA FETCHING & SCORING ENGINE ---
   useEffect(() => {
-    let aiInterval = null;
+    let apiInterval = null;
+
     if (isActive) {
-      aiInterval = setInterval(() => {
-        // Randomly shift concentration by -3 to +3
-        setConcentration(prev => Math.min(100, Math.max(0, prev + (Math.floor(Math.random() * 7) - 3))));
-        // Randomly shift fatigue by -1 to +2 (slowly trending up)
-        setFatigue(prev => Math.min(100, Math.max(0, prev + (Math.floor(Math.random() * 4) - 1))));
-      }, 2500); // Updates every 2.5 seconds
+      apiInterval = setInterval(async () => {
+        try {
+          // 1. Fetch real JSON data from your C++ Engine
+          const response = await fetch('http://localhost:5431/api/focus-state');
+          if (!response.ok) throw new Error("Network response was not ok");
+          const data = await response.json();
+          const currentStatus = data.status;
+          
+          setAiStatus(currentStatus);
+
+          // 2. The Point System Logic
+          setConcentration((prev) => {
+            let newScore = prev;
+
+            if (currentStatus === "FOCUSED") {
+              newScore = Math.min(100, prev + 2); // Regain 2 points
+            }
+            else if (currentStatus === "DISTRACTED: LOOKING AWAY") {
+              newScore = Math.max(0, prev - 4); // Lose 4 points
+            }
+            else if (currentStatus === "DISTRACTED: ZONING OUT") {
+              newScore = Math.max(0, prev - 3); // Lose 3 points
+            }
+            else if (currentStatus === "DISTRACTED: DROWSY") {
+              newScore = Math.max(0, prev - 6); // Heavy penalty! Lose 6 points
+            }
+            else if (currentStatus === "DISTRACTED: READING OFF-SCREEN") {
+              newScore = Math.max(0, prev - 2); // Minor penalty
+            }
+
+            // 3. Desktop Notification Trigger (Triggers if below 30%)
+            if (newScore < 30) {
+              const now = Date.now();
+              // Only send a notification if 2 minutes (120000ms) have passed since the last one
+              if (now - lastNotificationTime.current > 120000) {
+                if (Notification.permission === "granted") {
+                  new Notification("Cogni-Flow Alert 🧠", {
+                    body: "You are distracted too much. Please take some rest and continue later.",
+                    icon: "/favicon.ico" // Optional: path to your app logo
+                  });
+                  lastNotificationTime.current = now;
+                }
+              }
+            }
+
+            return newScore;
+          });
+
+          // Fatigue Point System
+          setFatigue((prev) => {
+            if (currentStatus === "DISTRACTED: DROWSY") return Math.min(100, prev + 5);
+            if (currentStatus === "FOCUSED") return Math.max(0, prev - 0.5); // Slowly recovers
+            return Math.min(100, prev + 0.5); // Slowly ticks up over time
+          });
+
+        } catch (error) {
+          console.log("Waiting for C++ Backend to start...");
+          setAiStatus("CONNECTION LOST");
+        }
+      }, 1000); // Polls the server exactly once per second
     }
-    return () => clearInterval(aiInterval);
+
+    return () => clearInterval(apiInterval);
   }, [isActive]);
+
 
   // Format time to HH:MM:SS
   const formatTime = (totalSeconds) => {
@@ -45,25 +107,34 @@ const Workspace = () => {
     return `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
-  const handleStart = () => setIsActive(true);
+  const handleStart = () => {
+    setIsActive(true);
+    // Request permission from Windows/Mac to send notifications the first time they hit Start
+    if ("Notification" in window && Notification.permission !== "granted") {
+      Notification.requestPermission();
+    }
+  };
+
   const handlePause = () => setIsActive(false);
+  
   const handleReset = () => {
     setIsActive(false);
     setSeconds(0);
-    // Reset mock data back to baseline
+    setMinutesSinceBreak(0);
     setConcentration(85);
     setFatigue(12);
+    setAiStatus("WAITING FOR DATA...");
   };
 
   return (
     <div className="min-h-screen bg-black text-white p-8 font-sans">
       
       {/* Header Section */}
-      <header className="mb-8 border-b border-gray-200 pb-4">
+      <header className="mb-8 border-b border-gray-800 pb-4">
         <h1 className="text-3xl font-bold flex items-center gap-3 text-shadow-white">
           🧠 Cogni-Flow Workspace
         </h1>
-        <p className="text-white mt-2 text-sm">Focus Tracking & Analysis</p>
+        <p className="text-gray-400 mt-2 text-sm">Focus Tracking & Analysis</p>
       </header>
 
       {/* Main Layout Grid */}
@@ -72,19 +143,30 @@ const Workspace = () => {
         {/* LEFT COLUMN: Video Stream Bounding Box */}
         <div className="lg:col-span-2 space-y-4">
           <div className="flex items-center gap-2">
-            <div className={`w-2 h-2 rounded-full ${isActive ? 'bg-emerald-500 animate-pulse' : 'bg-white'}`}></div>
+            <div className={`w-2 h-2 rounded-full ${isActive ? 'bg-emerald-500 animate-pulse' : 'bg-gray-600'}`}></div>
             <h2 className="text-xl font-semibold text-white">
-              Live Neural Feed {isActive ? '(Analyzing...)' : '(Paused)'}
+              Live Neural Feed {isActive ? '' : '(Paused)'}
             </h2>
+            
+            {/* New UI element to show the raw status coming from C++ */}
+            {isActive && (
+              <span className={`ml-auto px-3 py-1 rounded-full text-xs font-bold border ${
+                aiStatus === "FOCUSED" ? "bg-emerald-900/50 border-emerald-500 text-emerald-400" : 
+                aiStatus === "CONNECTION LOST" ? "bg-red-900/50 border-red-500 text-red-400" :
+                "bg-orange-900/50 border-orange-500 text-orange-400"
+              }`}>
+                {aiStatus}
+              </span>
+            )}
           </div>
           
-          {/* THE PLACEHOLDER: Ensure port matches your C++ engine (e.g., 5431) */}
-          <div className="w-full aspect-video bg-black rounded-xl border border-gray-200 overflow-hidden shadow-lg relative flex items-center justify-center">
-            <span className="text-gray-400 absolute z-0 text-sm">Waiting for C++ Engine...</span>
+          <div className="w-full aspect-video bg-gray-900 rounded-xl border border-gray-800 overflow-hidden shadow-lg relative flex items-center justify-center">
+            {!isActive && <span className="text-gray-500 absolute z-0 text-sm">Click Start to begin session...</span>}
+            
             <img 
-              src="http://localhost:5431/stream" 
+              src={isActive ? "http://localhost:5431/stream" : ""} 
               alt="Live Camera Stream" 
-              className="w-full h-full object-cover relative z-10"
+              className={`w-full h-full object-cover relative z-10 transition-opacity duration-300 ${isActive ? 'opacity-100' : 'opacity-0'}`}
               onError={(e) => e.target.style.display = 'none'} 
               onLoad={(e) => e.target.style.display = 'block'}
             />
@@ -95,7 +177,7 @@ const Workspace = () => {
         <div className="lg:col-span-1 space-y-6">
           
           {/* Session Timer Card */}
-          <div className="bg-black rounded-xl p-6 border border-gray-200 shadow-md">
+          <div className="bg-gray-900 rounded-xl p-6 border border-gray-800 shadow-md">
             <h3 className="text-lg font-medium text-white mb-6">Session Timer</h3>
             
             <div className="text-center mb-8">
@@ -115,7 +197,7 @@ const Workspace = () => {
               <button 
                 onClick={handlePause}
                 disabled={!isActive}
-                className="px-6 py-2 bg-gray-200 hover:bg-gray-300 disabled:opacity-50 disabled:cursor-not-allowed text-gray-800 font-medium rounded-lg transition-colors shadow-sm"
+                className="px-6 py-2 bg-gray-700 hover:bg-gray-600 disabled:opacity-50 disabled:cursor-not-allowed text-white font-medium rounded-lg transition-colors shadow-sm"
               >
                 Pause
               </button>
@@ -129,19 +211,21 @@ const Workspace = () => {
           </div>
 
           {/* Real-Time Analytics Card */}
-          <div className="bg-black rounded-xl p-6 border border-gray-200 shadow-md">
+          <div className="bg-gray-900 rounded-xl p-6 border border-gray-800 shadow-md">
             <h3 className="text-lg font-medium text-white mb-6">Cognitive Metrics</h3>
             
             <div className="space-y-6">
               {/* Concentration Level */}
               <div>
                 <div className="flex justify-between mb-2">
-                  <span className="text-sm font-medium text-white">Concentration Level</span>
-                  <span className="text-sm font-bold text-blue-600">{concentration}%</span>
+                  <span className="text-sm font-medium text-gray-300">Concentration Level</span>
+                  <span className={`text-sm font-bold ${concentration < 30 ? 'text-red-500' : 'text-blue-500'}`}>
+                    {Math.round(concentration)}%
+                  </span>
                 </div>
-                <div className="w-full bg-gray-200 rounded-full h-2.5">
+                <div className="w-full bg-gray-800 rounded-full h-2.5">
                   <div 
-                    className="bg-blue-500 h-2.5 rounded-full transition-all duration-500 ease-out" 
+                    className={`h-2.5 rounded-full transition-all duration-1000 ease-out ${concentration < 30 ? 'bg-red-500' : 'bg-blue-500'}`}
                     style={{ width: `${concentration}%` }}
                   ></div>
                 </div>
@@ -150,21 +234,21 @@ const Workspace = () => {
               {/* Fatigue Level */}
               <div>
                 <div className="flex justify-between mb-2">
-                  <span className="text-sm font-medium text-white">Fatigue Level</span>
-                  <span className="text-sm font-bold text-orange-500">{fatigue}%</span>
+                  <span className="text-sm font-medium text-gray-300">Fatigue Level</span>
+                  <span className="text-sm font-bold text-orange-500">{Math.round(fatigue)}%</span>
                 </div>
-                <div className="w-full bg-gray-200 rounded-full h-2.5">
+                <div className="w-full bg-gray-800 rounded-full h-2.5">
                   <div 
-                    className={`h-2.5 rounded-full transition-all duration-500 ease-out ${fatigue > 50 ? 'bg-red-500' : 'bg-orange-400'}`} 
+                    className={`h-2.5 rounded-full transition-all duration-1000 ease-out ${fatigue > 70 ? 'bg-red-500' : 'bg-orange-500'}`} 
                     style={{ width: `${fatigue}%` }}
                   ></div>
                 </div>
               </div>
 
               {/* Time Since Last Break */}
-              <div className="pt-4 border-t border-gray-200">
+              <div className="pt-4 border-t border-gray-800">
                 <div className="flex justify-between items-center">
-                  <span className="text-sm font-medium text-white">Time Since Last Break</span>
+                  <span className="text-sm font-medium text-gray-300">Time Since Last Break</span>
                   <span className="text-lg font-bold text-white">{minutesSinceBreak} mins</span>
                 </div>
                 {minutesSinceBreak > 45 && (
