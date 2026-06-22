@@ -4,6 +4,8 @@ Cogni-Flow is a real-time, privacy-first AI focus tracking application. It utili
 
 Everything runs **100% locally** on your machine. No cloud processing, no subscriptions, and zero video data ever leaves your computer.
 
+**NOTE :** Currently supports Windows only.
+
 ## ✨ Features
 
 * **One-Click Execution:** The C++ engine natively serves the compiled React web application and automatically launches your browser. No local development servers required for the end user.
