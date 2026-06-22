@@ -101,6 +101,18 @@ Cogni-Flow uses a decoupled microservice architecture, bridged by an embedded HT
 3. **State API:** A secondary thread safely shares the live cognitive state (Focus, Distracted, Drowsy) via a thread-safe mutex and exposes it at `/api/focus-state`.
 4. **The UI:** The React frontend polls the JSON endpoint at 1Hz to drive the UI logic, manage the cooldown timers, and trigger OS-level notifications, while natively rendering the MJPEG stream inside a standard `<img>` tag.
 
+## 🔮 Future Scope: Advanced Cognitive Modeling
+
+Currently, Concentration and Fatigue are calculated as independent variables based on immediate visual triggers. The next major architectural evolution involves coupling these metrics using continuous mathematical functions to simulate human cognitive endurance more accurately.
+
+### 1. Coupled State Linking
+* **Fatigue-Driven Dampening:** Establish an inverse mathematical relationship where the current `Fatigue` value acts as a dampening coefficient on `Concentration` recovery. As fatigue rises, the rate at which focus can be regained will dynamically decelerate.
+* **Dynamic Concentration Ceiling:** Implement a threshold function where high baseline fatigue mathematically lowers the absolute maximum `Concentration` score achievable, simulating the inability to reach 100% focus during extended, exhausting sessions.
+
+### 2. Time-Variant Fatigue Curves
+* **Exponential Fatigue Accumulation:** Transition the fatigue increment from a linear, flat rate to something like an exponential growth function ($F(t) = a \cdot e^{kt}$). As the `minutesSinceBreak` variable increases, the base rate of fatigue accumulation will naturally accelerate.
+* **Logarithmic Break Recovery:** Introduce a logarithmic decay function for rest periods. Short breaks will yield a rapid initial drop in fatigue, but fully resetting the fatigue baseline to zero will require an extended period away from the screen.
+
 ## 🔒 Privacy & Data Handling
 
 **Cogni-Flow is strictly a local application.**
