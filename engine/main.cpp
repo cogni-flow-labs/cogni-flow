@@ -1,76 +1,87 @@
 // ==========================================
 // MINGW COMPILER PATCH: Windows 10 API Fix
 // ==========================================
+// We need these specific headers because httplib web server relies on native 
+// network sockets to transmit data. Without this, compiling via MinGW on Windows
+// will fail to find the underlying definitions
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
 #ifdef __MINGW32__
+// MinGW was missing some modern windows API exports. 
+// This line explicitly links those missing socket functions
 extern "C" void WSAAPI GetAddrInfoExCancel(LPHANDLE lpHandle);
 #endif
 // ==========================================
 
+#include <atomic>
+#include <deque>
 #include <httplib.h>
-#include <opencv2/opencv.hpp>
-#include <opencv2/face.hpp>
+#include <iostream>
+#include <mutex>
+#include <numeric>
 #include <opencv2/calib3d.hpp>
 #include <opencv2/core/utils/logger.hpp>
-#include <iostream>
-#include <vector>
-#include <mutex>
-#include <thread>
-#include <atomic>
+#include <opencv2/face.hpp>
+#include <opencv2/opencv.hpp>
 #include <string>
-#include <deque>
-#include <numeric>
+#include <thread>
+#include <vector>
 
 class MjpegServer {
+
 private:
     // Core components
     httplib::Server server;
     cv::VideoCapture camera;
     
-    // Thread-shared resources
+    // Concurrency: encoded_frame is written to by the camera thread and read by the web server thread.
+    // frame_mutex locks this memory space so the camera doesn't overwrite 
+    // the image halfway through the web server reading it.
     std::vector<uchar> encoded_frame;
     std::mutex frame_mutex;
     
-    // Shared state for the API
+    // api_focus_state serves a similar purpose to encoded_frame, but for the JSON text API.
     std::string current_focus_state = "INITIALIZING";
     std::mutex state_mutex;
-
-    // Atomic flag for thread-safe state management
+    
+    // std::atomic ensures that switching this boolean on/off is a safe operation 
+    // across multiple CPU cores without needing a heavy mutex lock.
     std::atomic<bool> is_running;
     
-    // Configuration
+    // Stream UI Configuration
     const int port;
     const int frame_width;
     const int frame_height;
-
-    // Focus Tracking Variables
-    std::deque<double> gaze_buffer;
-    const size_t MAX_BUFFER_SIZE = 50;     // ~5 seconds of data (at 10 processed FPS)
-    int frames_eyes_closed = 0;            // Tracks consecutive frames of low EAR
-    const double YAW_LIMIT = 55.0; 
-    const int DROWSINESS_LIMIT = 15;       // ~1.5 seconds of continuous closed eyes
     
-    // Dynamic Thresholds for Auto-Calibration
+    // Holds the active, frame-by-frame data needed to UI rendering and HTTP API delivery
+    std::deque<double> gaze_buffer;
+    const size_t MAX_BUFFER_SIZE = 50;     
+    int frames_eyes_closed = 0;            
+    std::string cached_label = "";
+    cv::Scalar cached_color = cv::Scalar(0, 255, 0);
+
+    
+    const int CALIBRATION_MAX_FRAMES = 30; // ~3 seconds of data collection
+    // Holds persistent mathematical baselines specific to the user sitting in front
+    double resting_yaw = 0.0;
     double dynamic_ear_threshold = 0.24;     
     double dynamic_variance_threshold = 0.015; 
-    double resting_yaw = 0.0;
-
-    // Auto-Calibration Variables
     bool is_calibrated = false;
     int calibration_frame_count = 0;
-    const int CALIBRATION_MAX_FRAMES = 30; // ~3 seconds of data collection
     double calibration_ear_sum = 0.0;
     double calibration_yaw_sum = 0.0;
-
-    // AI Components
+    const double YAW_LIMIT = 55.0; 
+    const int DROWSINESS_LIMIT = 15;       
+    
+    // The AI models: Haar cascades find the bounding box of the face, 
+    // and the LBF model maps the 68 points inside it.
     cv::CascadeClassifier face_detector;
     cv::Ptr<cv::face::Facemark> landmark_detector;
     std::vector<cv::Point3f> model_points;
 
 public:
-    // Constructor with default parameters
+    // Constructor
     MjpegServer(int port = 8080, int width = 640, int height = 480) 
         : port(port), frame_width(width), frame_height(height), is_running(false) {}
 
@@ -80,7 +91,8 @@ public:
     }
 
     bool initialize_camera(int camera_id = 0) {
-        // CAP_DSHOW ensures fast initialization on Windows
+        // CAP_DSHOW (DirectShow) is used because standard camera initialization on Windows can take up to 10 seconds.
+        // DirectShow forces an immediate, low-level hardware connection.
         camera.open(camera_id, cv::CAP_DSHOW);
         
         if (!camera.isOpened()) {
@@ -95,7 +107,7 @@ public:
         return true;
     }
 
-    // Initialize the AI models and standard 3D facial reference points
+    // Pre-loads all required files into RAM before the server loop starts to avoid latency.
     bool load_ai_models() {
         std::cout << "[Info] Booting Cogni-Flow AI Engine..." << std::endl;
         if (!face_detector.load("models/haarcascade_frontalface_default.xml")) {
@@ -106,13 +118,16 @@ public:
         landmark_detector = cv::face::FacemarkLBF::create();
         landmark_detector->loadModel("models/lbfmodel.yaml");
 
-        // Standard 3D facial coordinates for solvePnP pose estimation
-        model_points.push_back(cv::Point3f(0.0f, 0.0f, 0.0f));               // Nose tip
-        model_points.push_back(cv::Point3f(0.0f, -330.0f, -65.0f));          // Chin
-        model_points.push_back(cv::Point3f(-225.0f, 170.0f, -135.0f));       // Left eye left corner
-        model_points.push_back(cv::Point3f(225.0f, 170.0f, -135.0f));        // Right eye right corner
-        model_points.push_back(cv::Point3f(-150.0f, -150.0f, -125.0f));      // Left Mouth corner
-        model_points.push_back(cv::Point3f(150.0f, -150.0f, -125.0f));       // Right mouth corner
+        // These points represent a standard human face in 3D space (Z-axis included). 
+        // We will project these against our 2D camera feed later to calculate head rotation.
+        model_points = {
+            cv::Point3f(0.0f, 0.0f, 0.0f),            // Nose tip
+            cv::Point3f(0.0f, -330.0f, -65.0f),       // Chin
+            cv::Point3f(-225.0f, 170.0f, -135.0f),    // Left eye corner
+            cv::Point3f(225.0f, 170.0f, -135.0f),     // Right eye corner
+            cv::Point3f(-150.0f, -150.0f, -125.0f),   // Left Mouth
+            cv::Point3f(150.0f, -150.0f, -125.0f)     // Right mouth
+        };
 
         std::cout << "[Info] AI Models loaded successfully." << std::endl;
         return true;
@@ -126,7 +141,7 @@ public:
 
         std::cout << "[Info] Starting MJPEG stream on http://localhost:" << port << "/stream" << std::endl;
         
-        // Launch web server in a background thread
+        // Fire up the web server on a background thread so it doesn't block the camera processing loop.
         std::thread server_thread([this]() {
             server.listen("0.0.0.0", port);
         });
@@ -147,15 +162,18 @@ public:
 
 private:
     void setup_routes() {
+        // MJPEG is essentially a fast slideshow of JPEG images. 
+        // "multipart/x-mixed-replace" tells the browser to keep the connection open and 
+        // replace the old image with the new one.
         server.Get("/stream", [this](const httplib::Request& req, httplib::Response& res) {
             res.set_content_provider("multipart/x-mixed-replace; boundary=frame",
                 [this](size_t offset, httplib::DataSink& sink) {
                     
                     while (is_running) {
                         std::vector<uchar> local_buffer;
-                        
-                        // 1. Safely copy the latest frame
                         {
+                            // We lock the mutex just long enough to copy the frame into our local buffer, 
+                            // freeing the camera to capture the next frame immediately.
                             std::lock_guard<std::mutex> lock(frame_mutex);
                             if (encoded_frame.empty()) {
                                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -164,16 +182,16 @@ private:
                             local_buffer = encoded_frame;
                         }
 
-                        // 2. Build HTTP headers
+                        // Build HTTP headers required for image transmission
                         std::string header = "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " 
                                              + std::to_string(local_buffer.size()) + "\r\n\r\n";
                         
-                        // 3. Transmit data (break if browser disconnects)
+                        // Push the data to the connected web browser
                         if (!sink.write(header.data(), header.size())) break;
                         if (!sink.write(reinterpret_cast<const char*>(local_buffer.data()), local_buffer.size())) break;
                         if (!sink.write("\r\n\r\n", 4)) break;
 
-                        // 4. Throttle to prevent CPU spikes
+                        // Prevent the while look from consuming 100% of the CPU
                         std::this_thread::sleep_for(std::chrono::milliseconds(30));
                     }
                     return true; 
@@ -181,10 +199,9 @@ private:
             );
         });
 
+        // A simple, lightweight endpoint that returns pure JSON data so frontend dashboards can read the active state.
         server.Get("/api/focus-state", [this](const httplib::Request& req, httplib::Response& res) {
             std::string safe_state;
-            
-            // Safely read the current state
             {
                 std::lock_guard<std::mutex> lock(state_mutex);
                 safe_state = current_focus_state;
@@ -192,15 +209,18 @@ private:
 
             std::string json = R"({"status": ")" + safe_state + R"("})";
             res.set_content(json, "application/json");
+
+            // Allow external frontends (like React running on a different port) to fetch this data.
             res.set_header("Access-Control-Allow-Origin", "*"); 
         });
     }
 
+    // The primary hardware interaction loop.
     void capture_loop() {
         cv::Mat raw_frame;
         std::vector<uchar> temp_buffer;
 
-        // Virtual camera lens parameters for 3D projection mapping
+        // Mathematically Simulate a Virtual camera lens parameters for 3D projection mapping from 2D captured image
         double focal_length = frame_width;
         cv::Point2d center = cv::Point2d(frame_width / 2, frame_height / 2);
         cv::Mat camera_matrix = (cv::Mat_<double>(3, 3) << focal_length, 0, center.x, 0, focal_length, center.y, 0, 0, 1);
@@ -208,11 +228,9 @@ private:
 
         int frame_count = 0;
 
-        // Performance Optimization: Cache state to interleave heavy AI math
+        // We Cache data to skip heavy AI frames multiple times
         cv::Rect cached_face;
         cv::Point2f cached_nose;
-        std::string cached_label = "";
-        cv::Scalar cached_color = cv::Scalar(0, 255, 0);
         bool cache_valid = false;
 
         while (is_running) {
@@ -223,32 +241,33 @@ private:
                 continue;
             }
 
-            // Clone driver heap memory to guarantee AVX vector alignment for OpenCV math
+            // .clone() forces OpenCV to copy the frame from the hardware buffer to a fresh block of continuous RAM.
+            // Failing to do this causes math operations to crash on Windows due to AVX vector alignment issues.
             cv::Mat safe_frame = raw_frame.clone();
             frame_count++;
 
             try {
-                // Throttling: Execute AI pipeline every 3rd frame (10 FPS logic, 30 FPS render)
+                // Throttle AI evaluation to ~10fps to save CPU overhead, while rendering UI at full 30fps.
                 if (frame_count % 3 == 0) {
                     cv::Mat gray, small_gray;
                     
-                    // Extract green channel for processing without color conversion
+                    // We need grayscale for processing. But extracting the green channel is actually way faster.
+                    // The green channel generally gives almost equally precise data from the image for face detection
                     cv::extractChannel(safe_frame, gray, 1);
                     
-                    // Proxy Resolution: Downscale by 50% to optimize Haar Cascade performance
+                    // Downscale the image to improve processing speed of Haar Casscade algorigthm
                     cv::resize(gray, small_gray, cv::Size(), 0.5, 0.5, cv::INTER_LINEAR);
 
                     std::vector<cv::Rect> faces;
                     face_detector.detectMultiScale(small_gray, faces, 1.1, 4, 0, cv::Size(30, 30));
 
                     if (faces.size() > 0) {
-                        // Isolate primary subject
                         cv::Rect largest_face = faces[0];
                         for (const auto& face : faces) {
                             if (face.area() > largest_face.area()) largest_face = face;
                         }
 
-                        // Upscale coordinates back to high-resolution frame dimensions
+                        // Because we detected on downscaled image we need to upscale it back to get original HD frame
                         largest_face.x *= 2;
                         largest_face.y *= 2;
                         largest_face.width *= 2;
@@ -269,7 +288,8 @@ private:
                                         landmarks[0][45], landmarks[0][48], landmarks[0][54]
                                     };
 
-                                    // Compute 3D rotation and translation vectors
+                                    // solvePnP uses our 2D camera points and maps against the 3D 'model points' to obtain
+                                    // exact angle of head
                                     cv::Mat rotation_vector, translation_vector;
                                     cv::solvePnP(model_points, image_points, camera_matrix, dist_coeffs, rotation_vector, translation_vector);
 
@@ -279,6 +299,7 @@ private:
                                     rotation_matrix.convertTo(rotation_matrix, CV_64F);
                                     translation_vector.convertTo(translation_vector, CV_64F);
 
+                                    // Build a 3x4 projection matrix representing the camera view in 3D space
                                     cv::Mat proj_matrix = (cv::Mat_<double>(3, 4) <<
                                         rotation_matrix.at<double>(0, 0), rotation_matrix.at<double>(0, 1), rotation_matrix.at<double>(0, 2), 0,
                                         rotation_matrix.at<double>(1, 0), rotation_matrix.at<double>(1, 1), rotation_matrix.at<double>(1, 2), 0,
@@ -287,13 +308,11 @@ private:
                                     cv::Mat euler_angles;
                                     cv::decomposeProjectionMatrix(proj_matrix, camera_matrix, rotation_matrix, translation_vector, cv::noArray(), cv::noArray(), cv::noArray(), euler_angles);
 
-                                    // Extract Yaw (Y-axis rotation) for distraction thresholding
+                                    // We only care about Yaw (Y-axis rotation - looking left vs right)
                                     double yaw = euler_angles.at<double>(1, 0);
 
-                                    // Map out the eye landmarks based on the 68-point model
                                     std::vector<cv::Point2f> left_eye_points;
                                     for (int i = 36; i <= 41; i++) left_eye_points.push_back(landmarks[0][i]);
-
                                     std::vector<cv::Point2f> right_eye_points;
                                     for (int i = 42; i <= 47; i++) right_eye_points.push_back(landmarks[0][i]);
 
@@ -326,11 +345,12 @@ private:
                                     cached_nose = landmarks[0][30]; 
                                     
                                     // ==========================================
-                                    // THE AI FOCUS EVALUATION ENGINE
+                                    // THE FOCUS EVALUATION
                                     // ==========================================
                                     
                                     if (!is_calibrated) {
-                                        // PHASE 1: DATA COLLECTION
+                                        // As soon as we start the second thing after AI model loads 
+                                        // We need to caliberate the system to adjust to the users baseline posture and features
                                         calibration_ear_sum += average_ear;
                                         calibration_yaw_sum += yaw;
                                         calibration_frame_count++;
@@ -343,7 +363,8 @@ private:
                                             double user_baseline_ear = calibration_ear_sum / CALIBRATION_MAX_FRAMES;
                                             resting_yaw = calibration_yaw_sum / CALIBRATION_MAX_FRAMES;
 
-                                            // Set the dynamic threshold to 85% of their normal open eye
+                                            // We consider drowsiness threshold at 85% of their natural baseline to ensure 
+                                            // compatability for users with naturally narrow eyes
                                             dynamic_ear_threshold = user_baseline_ear * 0.85;
 
                                             is_calibrated = true;
@@ -351,12 +372,10 @@ private:
                                             std::cout << "Custom EAR Threshold: " << dynamic_ear_threshold << std::endl;
                                             std::cout << "Resting Yaw: " << resting_yaw << "\n" << std::endl;
                                         }
-                                    } 
-                                    else {
-                                        // PHASE 2: ACTIVE TRACKING
+                                    } else {
                                         bool is_far_away = largest_face.width < 120; 
 
-                                        // We subtract the resting_yaw so off-center posture isn't penalized
+                                        // We subtract the resting_yaw so a natural off-center posture isn't penalized
                                         if (abs(yaw - resting_yaw) > YAW_LIMIT) {
                                             cached_label = "DISTRACTED: LOOKING AWAY";
                                             cached_color = cv::Scalar(0, 0, 255);
@@ -420,33 +439,36 @@ private:
         camera.release();
     }
 
+    // ============================================
+    // MATH UTILITY FUNCTIONS
+    // ============================================
+
+    // Calculates the ratio of white pixels in the left vs. right half of the eye.
+    // A ratio close to 1.0 means looking straight ahead; higher/lower means looking sideways.
     double get_gaze_ratio(const std::vector<cv::Point2f>& eye_points, const cv::Mat& frame) {
-        // 1. Get the bounding box for the eye points
+        // bounding rect creates a perfect rectangle around the irregular polygon of the eye landmarks
         cv::Rect eye_rect = cv::boundingRect(eye_points);
         
-        // Add a small padding to ensure the whole eye is captured
+        // Add a small padding to ensure the whole eye is captured and none of it is clipped
         eye_rect.x = std::max(0, eye_rect.x - 2);
         eye_rect.y = std::max(0, eye_rect.y - 2);
         eye_rect.width = std::min(frame.cols - eye_rect.x, eye_rect.width + 4);
         eye_rect.height = std::min(frame.rows - eye_rect.y, eye_rect.height + 4);
 
-        // 2. Extract the eye Region of Interest (ROI)
         cv::Mat eye_roi = frame(eye_rect);
         if (eye_roi.empty()) return 1.0;
 
-        // 3. Convert to grayscale and apply a binary threshold
         cv::Mat gray_eye, thresh;
         cv::cvtColor(eye_roi, gray_eye, cv::COLOR_BGR2GRAY);
         
         // Use Otsu's binarization to dynamically find the optimal threshold for the pupil
         cv::threshold(gray_eye, thresh, 0, 255, cv::THRESH_BINARY_INV | cv::THRESH_OTSU);
 
-        // 4. Split the eye into left and right halves
         int half_width = thresh.cols / 2;
         cv::Mat left_side = thresh(cv::Rect(0, 0, half_width, thresh.rows));
         cv::Mat right_side = thresh(cv::Rect(half_width, 0, thresh.cols - half_width, thresh.rows));
 
-        // 5. Count the pixels representing the pupil
+        // countNonZero counts only white pixels cuz in grayscale only white is non-zero pixel
         int left_white = cv::countNonZero(left_side);
         int right_white = cv::countNonZero(right_side);
 
@@ -454,34 +476,31 @@ private:
         return static_cast<double>(right_white) / left_white;
     }
 
+    // Calculates the Eye Aspect Ratio (EAR) to mathematically detect blinks and drowsiness.
+    // It compares the vertical height of the eye to its horizontal width.
     double get_ear(const std::vector<cv::Point2f>& eye) {
-        // Euclidean distances between vertical eyelid points
         double v1 = cv::norm(eye[1] - eye[5]);
         double v2 = cv::norm(eye[2] - eye[4]);
         
-        // Euclidean distance between horizontal corners
         double h = cv::norm(eye[0] - eye[3]);
         
         if (h == 0.0) return 0.0; // Prevent division by zero
-        
-        // EAR Formula
         return (v1 + v2) / (2.0 * h);
     }
 
+    // Calculates statistical variance to detect "zoning out".
+    // If variance is extremely low, the user's eyes haven't moved at all (staring blankly).
     double calculate_variance(const std::deque<double>& buffer) {
         if (buffer.size() < 2) return 1.0; // Not enough data yet
         
-        // 1. Calculate Mean
         double sum = std::accumulate(buffer.begin(), buffer.end(), 0.0);
         double mean = sum / buffer.size();
         
-        // 2. Calculate Squared Differences
         double sq_sum = 0.0;
         for (double val : buffer) {
             sq_sum += (val - mean) * (val - mean);
         }
-        
-        // 3. Return Variance
+
         return sq_sum / buffer.size();
     }
 };
@@ -494,10 +513,10 @@ int main() {
         return EXIT_FAILURE;
     }
 
-    // Suppress verbose OpenCV plugin warnings
     cv::utils::logging::setLogLevel(cv::utils::logging::LOG_LEVEL_ERROR);
     
-    // Disable hardware optimization to prevent pre-compiled DLL AVX segmentation faults
+    // Explicitly lock OpenCV to a single CPU thread and disable hardware optimization.
+    // This is a crucial workaround to stop MinGW compiled DLLs from causing AVX segmentation fault crashes.
     cv::setNumThreads(1);         
     cv::setUseOptimized(false); 
 

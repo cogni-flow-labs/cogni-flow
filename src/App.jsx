@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 
 const Workspace = () => {
   // --- TIMER STATE & LOGIC ---
@@ -88,7 +88,7 @@ const Workspace = () => {
             return Math.min(100, prev + 0.5); // Slowly ticks up over time
           });
 
-        } catch (error) {
+        } catch {
           console.log("Waiting for C++ Backend to start...");
           setAiStatus("CONNECTION LOST");
         }
