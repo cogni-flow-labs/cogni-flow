@@ -146,6 +146,11 @@ public:
             server.listen("0.0.0.0", port);
         });
 
+        // Auto Launching we installed as an APP -> Currently for windows only
+        std::cout << "[Info] Launching Dashboard in default browser..." << std::endl;
+        std::string command = "start http://localhost:" + std::to_string(port);
+        system(command.c_str());
+
         // Run the camera capture loop in the main thread
         capture_loop();
 
@@ -162,6 +167,8 @@ public:
 
 private:
     void setup_routes() {
+        // Serving the compiled react application
+        server.set_mount_point("/", "./dist");
         // MJPEG is essentially a fast slideshow of JPEG images. 
         // "multipart/x-mixed-replace" tells the browser to keep the connection open and 
         // replace the old image with the new one.

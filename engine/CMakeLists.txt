@@ -23,3 +23,6 @@ target_link_libraries(cogni_flow_engine PRIVATE ${OpenCV_LIBS} httplib::httplib 
 
 # Automate the deployment of AI models to the build directory during compilation
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/models DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
+
+# Reaches out of the engine folder to grab the React build and copy it into the build folder
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/../dist DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
