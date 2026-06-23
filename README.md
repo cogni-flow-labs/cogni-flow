@@ -6,6 +6,10 @@ Everything runs **100% locally** on your machine. No cloud processing, no subscr
 
 **NOTE :** Currently supports Windows only.
 
+<p align="center">
+  <img width="400" height="225" alt="CogniFlowDemo" src="https://github.com/user-attachments/assets/556a5d4b-33f9-4ba8-85a1-377d16bb2c25"/>
+</p>
+
 ## ✨ Features
 
 * **One-Click Execution:** The C++ engine natively serves the compiled React web application and automatically launches your browser. No local development servers required for the end user.
